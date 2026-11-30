@@ -2226,7 +2226,10 @@ public abstract class MTEMultiBlockBase extends MetaTileEntity
         return null;
     }
 
-    /** @throws IllegalStateException if {@link #getSpecModifiers} returns other kinds than the spec reads */
+    /**
+     * @throws IllegalStateException if {@link #getSpecModifiers} returns other kinds than
+     *                               {@link ProcessingSpec#getModifiers}
+     */
     @Nonnull
     public ProcessingInputs getProcessingInputs() {
         List<Modifier> modifiers = getSpecModifiers();
@@ -2251,7 +2254,7 @@ public abstract class MTEMultiBlockBase extends MetaTileEntity
         return new IllegalStateException(
             getClass().getSimpleName() + " keeps modifiers "
                 + kept
-                + " but its spec reads "
+                + " but its spec depends on "
                 + spec.getModifiers()
                     .keySet());
     }
@@ -2293,7 +2296,7 @@ public abstract class MTEMultiBlockBase extends MetaTileEntity
         return processingLogic.inspectForTesting(recipe);
     }
 
-    /** One {@link Modifier} per kind the machine's spec reads. */
+    /** One {@link Modifier} per kind of the spec's {@link ProcessingSpec#getModifiers}. */
     @Nonnull
     public List<Modifier> getSpecModifiers() {
         return Collections.emptyList();
