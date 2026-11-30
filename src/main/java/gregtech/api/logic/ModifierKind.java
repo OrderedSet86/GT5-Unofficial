@@ -19,8 +19,9 @@ import gregtech.api.util.GTStructureUtility;
 import gregtech.api.util.tooltip.TooltipHelper;
 
 /**
- * A {@code ModifierKind} is a value that a {@link ProcessingSpec} reads, such as a coil tier, an item count or
- * momentum. Shared kinds are the constants here. A kind only one machine has is registered in that machine's class.
+ * A {@code ModifierKind} is a machine value that a {@link ProcessingSpec}'s numbers can depend on, such as a coil tier,
+ * an item count or momentum. Shared kinds are the constants here. A kind only one machine has is registered in that
+ * machine's class.
  */
 public abstract sealed class ModifierKind permits ModifierKind.IntKind,ModifierKind.LongKind {
 

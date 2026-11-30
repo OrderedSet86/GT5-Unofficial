@@ -16,6 +16,7 @@ import java.util.Set;
 import java.util.function.BiFunction;
 import java.util.function.BiPredicate;
 import java.util.function.Consumer;
+import java.util.function.DoubleSupplier;
 import java.util.function.Function;
 import java.util.function.IntSupplier;
 import java.util.function.LongPredicate;
@@ -46,8 +47,8 @@ import gregtech.api.util.OverclockCalculator;
  * A {@code ProcessingSpec} computes how a multiblock runs recipes from the multiblock's energy hatches, mode and
  * {@link ModifierKind} values. Return the spec from {@link MTEMultiBlockBase#getProcessingSpec}. The machine's recipes
  * then run through the spec, and the machine's tooltip comes from the spec. {@link #getModifiers}, {@link #resolve} and
- * {@link #calculate} run without a world. {@link #getModifiers} returns the kinds the spec reads, {@link #resolve}
- * returns every number for one recipe, and {@link #calculate} runs the recipe.
+ * {@link #calculate} run without a world. {@link #getModifiers} returns the kinds that the spec's numbers depend on,
+ * {@link #resolve} returns every number for one recipe, and {@link #calculate} runs the recipe.
  * <p>
  * Keep one spec per machine class in a static field, or one spec per instance for a machine whose constants depend on
  * the machine's tier. Every number in a spec must reach the tooltip. A builder method that takes numbers writes a
@@ -131,8 +132,134 @@ public final class ProcessingSpec {
         : inputs.amperage();
 
     /** {@code lines} is null for a term from a function of the {@link ProcessingInputs}. */
-    private record Term(ToDoubleFunction<ProcessingInputs> formula,
-        @Nullable Consumer<MultiblockTooltipBuilder> lines) {}
+    private record Term(Formula formula, @Nullable Consumer<MultiblockTooltipBuilder> lines) {}
+
+    /** One number of the spec. {@link #kinds} returns the kinds whose values the formula reads. */
+    private sealed interface Formula {
+
+        double apply(ProcessingInputs inputs);
+
+        Set<ModifierKind> kinds();
+
+        record Constant(double value) implements Formula {
+
+            @Override
+            public double apply(ProcessingInputs inputs) {
+                return value;
+            }
+
+            @Override
+            public Set<ModifierKind> kinds() {
+                return Set.of();
+            }
+        }
+
+        record Supplied(DoubleSupplier value) implements Formula {
+
+            @Override
+            public double apply(ProcessingInputs inputs) {
+                return value.getAsDouble();
+            }
+
+            @Override
+            public Set<ModifierKind> kinds() {
+                return Set.of();
+            }
+        }
+
+        /** {@code base + perTier * tier}. The tier is the value plus the kind's tier offset. */
+        record PerTier(double base, double perTier, ModifierKind.IntKind kind) implements Formula {
+
+            @Override
+            public double apply(ProcessingInputs inputs) {
+                return base + perTier * kind.countedTier(inputs.value(kind));
+            }
+
+            @Override
+            public Set<ModifierKind> kinds() {
+                return Set.of(kind);
+            }
+        }
+
+        /** {@code base} at the first tier, times {@code factor} per further tier. */
+        record CompoundPerTier(double base, double factor, ModifierKind.IntKind kind) implements Formula {
+
+            @Override
+            public double apply(ProcessingInputs inputs) {
+                return base * GTUtility.powInt(factor, kind.countedTier(inputs.value(kind)) - 1);
+            }
+
+            @Override
+            public Set<ModifierKind> kinds() {
+                return Set.of(kind);
+            }
+        }
+
+        /** {@code perTier} per voltage tier, counting ULV as LV. */
+        record PerVoltageTier(int perTier) implements Formula {
+
+            @Override
+            public double apply(ProcessingInputs inputs) {
+                return perTier * Math.max(1, inputs.voltageTier());
+            }
+
+            @Override
+            public Set<ModifierKind> kinds() {
+                return Set.of();
+            }
+        }
+
+        /**
+         * From {@code min} to {@code max} as {@code kind} rises from 0 to the max of {@code kind}'s range.
+         *
+         * @throws IllegalArgumentException if {@link ModifierKind#getRange} is null
+         */
+        record Rising(double min, double max, ModifierKind.IntKind kind) implements Formula {
+
+            public Rising {
+                kind.requireRange();
+            }
+
+            @Override
+            public double apply(ProcessingInputs inputs) {
+                return min + (max - min) * inputs.value(kind)
+                    / (double) kind.requireRange()
+                        .max();
+            }
+
+            @Override
+            public Set<ModifierKind> kinds() {
+                return Set.of(kind);
+            }
+        }
+
+        /** {@link Rising} times the voltage tier, rounded down. */
+        record RisingPerVoltageTier(Rising rising) implements Formula {
+
+            @Override
+            public double apply(ProcessingInputs inputs) {
+                return (int) (rising.apply(inputs) * inputs.voltageTier());
+            }
+
+            @Override
+            public Set<ModifierKind> kinds() {
+                return rising.kinds();
+            }
+        }
+
+        /** A function of the inputs. {@code kinds} are the kinds whose values the function reads. */
+        record Custom(ToDoubleFunction<ProcessingInputs> function, Set<ModifierKind> kinds) implements Formula {
+
+            public Custom {
+                kinds = Set.copyOf(kinds);
+            }
+
+            @Override
+            public double apply(ProcessingInputs inputs) {
+                return function.applyAsDouble(inputs);
+            }
+        }
+    }
 
     /** Either a term of the inputs and the term's tooltip lines, or a term that reads the recipe. */
     private sealed interface ParallelTerm {
@@ -210,8 +337,8 @@ public final class ProcessingSpec {
     private final Set<Integer> notCalculatedModes;
 
     /**
-     * @param modifiers The kinds the spec reads, each at the kind's range, or at the spec's range for a kind ranged per
-     *                  machine
+     * @param modifiers The kinds that the spec's numbers depend on, each at the kind's range, or at the spec's range
+     *                  for a kind ranged per machine
      */
     private ProcessingSpec(Builder builder, Map<ModifierKind, ModifierKind.Range> modifiers) {
         this.parallel = List.copyOf(builder.parallel);
@@ -261,8 +388,8 @@ public final class ProcessingSpec {
     }
 
     /**
-     * Returns the kinds the spec reads besides energy and mode, and the values a machine takes for each kind. The map
-     * follows the declaration order.
+     * Returns a map from each kind that a number of the spec depends on to the values a machine takes for the kind. The
+     * energy hatches and the mode aren't kinds. The map follows the declaration order.
      */
     @Nonnull
     public Map<ModifierKind, ModifierKind.Range> getModifiers() {
@@ -270,8 +397,9 @@ public final class ProcessingSpec {
     }
 
     /**
-     * Returns inputs with each kind at the value where the machine is best: the max of a {@link ModifierKind#ordered}
-     * kind, and the min of any other kind. Add the energy hatches and the mode.
+     * Returns a builder of inputs with each kind of {@link #getModifiers} at the value where the machine is best. That
+     * value is the max of a {@link ModifierKind#ordered} kind, and the min of any other kind. Neither the energy
+     * hatches nor the mode has a best value, so set both on the builder before {@code build()}.
      */
     @Nonnull
     public ProcessingInputs.Builder buildBestInputs() {
@@ -290,15 +418,15 @@ public final class ProcessingSpec {
      * hot enough for the recipe. The search is binary. A higher value of an ordered kind never fails a requirement that
      * a lower value passes.
      *
-     * @throws IllegalArgumentException if the kind is not {@link ModifierKind#ordered}, or if the spec does not read
-     *                                  the kind
+     * @throws IllegalArgumentException if {@code kind} isn't {@link ModifierKind#ordered}, or isn't a key of
+     *                                  {@link #getModifiers}
      */
     @Nonnull
     public OptionalInt findLowestPassing(@Nonnull ModifierKind.IntKind kind, @Nonnull GTRecipe recipe,
         @Nonnull ProcessingInputs inputs) {
         if (!kind.ordered) throw new IllegalArgumentException(kind + " is not ordered");
         ModifierKind.Range range = modifiers.get(kind);
-        if (range == null) throw new IllegalArgumentException("the spec does not read " + kind);
+        if (range == null) throw new IllegalArgumentException(kind + " is not a key of getModifiers()");
         LongPredicate passes = value -> {
             ProcessingInputs candidate = inputs.toBuilder()
                 .value(kind, (int) value)
@@ -320,7 +448,7 @@ public final class ProcessingSpec {
     /**
      * Returns the run from idle. The run has unlimited inputs and output space.
      *
-     * @throws IllegalArgumentException if the inputs lack a kind the spec reads
+     * @throws IllegalArgumentException if the inputs lack a value for a kind of {@link #getModifiers}
      */
     @Nonnull
     public ProcessingRun calculate(@Nonnull GTRecipe recipe, @Nonnull ProcessingInputs inputs) {
@@ -328,8 +456,8 @@ public final class ProcessingSpec {
     }
 
     /**
-     * @throws IllegalArgumentException if {@link #canCalculate} is false for the mode, or if the inputs lack a kind the
-     *                                  spec reads
+     * @throws IllegalArgumentException if {@link #canCalculate} is false for the mode, or if the inputs lack a value
+     *                                  for a kind of {@link #getModifiers}
      */
     @Nonnull
     public ResolvedRecipe resolve(@Nonnull GTRecipe recipe, @Nonnull ProcessingInputs inputs) {
@@ -398,7 +526,7 @@ public final class ProcessingSpec {
         int sum = 0;
         for (ParallelTerm term : selectSetting(inputs, spec -> spec.parallel, terms -> !terms.isEmpty())) {
             sum += switch (term) {
-                case ParallelTerm.OfInputs ofInputs -> (int) ofInputs.term().formula().applyAsDouble(inputs);
+                case ParallelTerm.OfInputs ofInputs -> (int) ofInputs.term().formula().apply(inputs);
                 case ParallelTerm.OfRecipe ofRecipe -> recipe == null ? 0
                     : ofRecipe.parallel().applyAsInt(inputs, recipe);
             };
@@ -488,7 +616,7 @@ public final class ProcessingSpec {
 
     private double computeScalar(ProcessingInputs inputs, Quantity quantity) {
         Term term = selectSetting(inputs, spec -> spec.scalars.get(quantity), Objects::nonNull);
-        return term == null ? 1 : term.formula.applyAsDouble(inputs);
+        return term == null ? 1 : term.formula.apply(inputs);
     }
 
     /** The first matching variant's setting, else the spec's setting. */
@@ -682,36 +810,38 @@ public final class ProcessingSpec {
         private BiFunction<ProcessingInputs, GTRecipe, BigInteger> euGenerated;
         private ToDoubleBiFunction<ProcessingInputs, GTRecipe> successChance;
         private ToDoubleBiFunction<ProcessingInputs, GTRecipe> outputYield;
-        /** A null range means the kind's range. */
-        private final Map<ModifierKind, ModifierKind.Range> reads = new LinkedHashMap<>();
+        /** The kinds that the spec's numbers depend on. A null range means the kind's range. */
+        private final Map<ModifierKind, ModifierKind.Range> kinds = new LinkedHashMap<>();
 
         private Builder() {}
 
         /**
-         * Reads a kind ranged per machine. The kind's values run from {@code min} to {@code max}.
+         * Sets the range of a kind ranged per machine. The kind's values run from {@code min} to {@code max}.
          *
          * @throws IllegalArgumentException if {@link ModifierKind#getRange} is not null
          */
         public Builder range(@Nonnull ModifierKind kind, long min, long max) {
             if (kind.getRange() != null) throw new IllegalArgumentException(
                 kind + " has a range on the kind. Call range() only for a kind ranged per machine");
-            this.reads.put(kind, new ModifierKind.Range(min, max));
+            this.kinds.put(kind, new ModifierKind.Range(min, max));
             return this;
         }
 
         /** Parallel terms add up. */
         public Builder parallel(int parallel) {
-            return parallelTerm(inputs -> parallel, tt -> tt.addStaticParallelInfo(parallel));
+            return parallelTerm(new Formula.Constant(parallel), tt -> tt.addStaticParallelInfo(parallel));
         }
 
         /** Pass a supplier for a value that can change, such as a config value. */
         public Builder parallel(@Nonnull IntSupplier parallel) {
-            return parallelTerm(inputs -> parallel.getAsInt(), tt -> tt.addStaticParallelInfo(parallel.getAsInt()));
+            return parallelTerm(
+                new Formula.Supplied(parallel::getAsInt),
+                tt -> tt.addStaticParallelInfo(parallel.getAsInt()));
         }
 
         public Builder parallelPerTier(int parallel, @Nonnull ModifierKind.IntKind kind) {
-            return reads(List.of(kind)).parallelTerm(
-                inputs -> parallel * kind.countedTier(inputs.value(kind)),
+            return parallelTerm(
+                new Formula.PerTier(0, parallel, kind),
                 tt -> tt.addDynamicParallelInfo(parallel, kind));
         }
 
@@ -720,8 +850,8 @@ public final class ProcessingSpec {
          * of 2 give 8 at the first tier.
          */
         public Builder parallelCompoundPerTier(int parallel, int factor, @Nonnull ModifierKind.IntKind kind) {
-            return reads(List.of(kind)).parallelTerm(
-                inputs -> parallel * GTUtility.powInt(factor, kind.countedTier(inputs.value(kind))),
+            return parallelTerm(
+                new Formula.CompoundPerTier(parallel * factor, factor, kind),
                 tt -> tt.addStaticParallelInfo(parallel)
                     .addDynamicMultiplicativeParallelInfo(factor, kind));
         }
@@ -733,21 +863,19 @@ public final class ProcessingSpec {
          * @throws IllegalArgumentException if {@link ModifierKind#getRange} is null
          */
         public Builder parallelPerVoltageTierRising(int min, int max, @Nonnull ModifierKind.IntKind kind) {
-            ToDoubleFunction<ProcessingInputs> rising = rising(min, max, kind);
-            return reads(List.of(kind)).parallelTerm(
-                inputs -> (int) (rising.applyAsDouble(inputs) * inputs.voltageTier()),
+            return parallelTerm(
+                new Formula.RisingPerVoltageTier(new Formula.Rising(min, max, kind)),
                 tt -> tt.addRisingParallelPerVoltageTierInfo(min, max, kind));
         }
 
         /** Counts ULV as LV. {@code parallelPerTier(parallel, VOLTAGE)} counts ULV as 0. */
         public Builder parallelPerVoltageTier(int parallel) {
-            return parallelTerm(
-                inputs -> parallel * Math.max(1, inputs.voltageTier()),
-                tt -> tt.addVoltageParallelInfo(parallel));
+            return parallelTerm(new Formula.PerVoltageTier(parallel), tt -> tt.addVoltageParallelInfo(parallel));
         }
 
-        public Builder parallel(@Nonnull ToIntFunction<ProcessingInputs> parallel, @Nonnull ModifierKind... reads) {
-            return reads(List.of(reads)).parallelTerm(parallel::applyAsInt, null);
+        /** @param kinds The kinds whose values {@code parallel} reads */
+        public Builder parallel(@Nonnull ToIntFunction<ProcessingInputs> parallel, @Nonnull ModifierKind... kinds) {
+            return parallelTerm(new Formula.Custom(parallel::applyAsInt, Set.of(kinds)), null);
         }
 
         /** Adds a parallel that depends on the recipe. */
@@ -756,31 +884,35 @@ public final class ProcessingSpec {
             return this;
         }
 
-        private Builder parallelTerm(ToDoubleFunction<ProcessingInputs> formula,
-            @Nullable Consumer<MultiblockTooltipBuilder> lines) {
+        private Builder parallelTerm(Formula formula, @Nullable Consumer<MultiblockTooltipBuilder> lines) {
+            addKinds(formula.kinds());
             this.parallel.add(new ParallelTerm.OfInputs(new Term(formula, lines)));
             return this;
         }
 
-        /** Adds kinds the spec reads. Terms and requirements without a {@code reads} argument need this call. */
-        public Builder reads(@Nonnull ModifierKind... kinds) {
-            return reads(List.of(kinds));
+        /**
+         * Adds kinds that the spec's numbers depend on. Pass the kinds whose values a requirement or a per-recipe
+         * function reads.
+         */
+        public Builder dependsOn(@Nonnull ModifierKind... kinds) {
+            addKinds(List.of(kinds));
+            return this;
         }
 
-        private Builder reads(@Nonnull Iterable<ModifierKind> kinds) {
+        private void addKinds(Iterable<ModifierKind> kinds) {
             for (ModifierKind kind : kinds) {
-                if (kind != ModifierKind.VOLTAGE) this.reads.putIfAbsent(kind, null);
+                if (kind != ModifierKind.VOLTAGE) this.kinds.putIfAbsent(kind, null);
             }
-            return this;
         }
 
         /** A speed of 2.5 is 250% speed. Recipes then take 1 / 2.5 of the time. */
         public Builder speed(double speed) {
-            return scalar(Quantity.DURATION, inputs -> speed, tt -> tt.addStaticSpeedInfo((float) speed));
+            return scalar(Quantity.DURATION, new Formula.Constant(speed), tt -> tt.addStaticSpeedInfo((float) speed));
         }
 
-        public Builder speed(@Nonnull ToDoubleFunction<ProcessingInputs> speed, @Nonnull ModifierKind... reads) {
-            return reads(List.of(reads)).scalar(Quantity.DURATION, speed, null);
+        /** @param kinds The kinds whose values {@code speed} reads */
+        public Builder speed(@Nonnull ToDoubleFunction<ProcessingInputs> speed, @Nonnull ModifierKind... kinds) {
+            return scalar(Quantity.DURATION, new Formula.Custom(speed, Set.of(kinds)), null);
         }
 
         /**
@@ -788,9 +920,9 @@ public final class ProcessingSpec {
          * give 200% at the first tier.
          */
         public Builder speedPerTier(double base, double perTier, @Nonnull ModifierKind.IntKind kind) {
-            return reads(List.of(kind)).scalar(
+            return scalar(
                 Quantity.DURATION,
-                inputs -> base + perTier * kind.countedTier(inputs.value(kind)),
+                new Formula.PerTier(base, perTier, kind),
                 tt -> tt.addSpeedPerTierInfo((float) base, (float) perTier, kind));
         }
 
@@ -800,49 +932,46 @@ public final class ProcessingSpec {
          * @throws IllegalArgumentException if {@link ModifierKind#getRange} is null
          */
         public Builder speedRising(double min, double max, @Nonnull ModifierKind.IntKind kind) {
-            return reads(List.of(kind)).scalar(
+            return scalar(
                 Quantity.DURATION,
-                rising(min, max, kind),
+                new Formula.Rising(min, max, kind),
                 tt -> tt.addRisingSpeedInfo((float) min, (float) max, kind));
         }
 
         public Builder euModifier(double euModifier) {
-            return scalar(Quantity.EU_MODIFIER, inputs -> euModifier, tt -> tt.addStaticEuEffInfo((float) euModifier));
+            return scalar(
+                Quantity.EU_MODIFIER,
+                new Formula.Constant(euModifier),
+                tt -> tt.addStaticEuEffInfo((float) euModifier));
         }
 
+        /** @param kinds The kinds whose values {@code euModifier} reads */
         public Builder euModifier(@Nonnull ToDoubleFunction<ProcessingInputs> euModifier,
-            @Nonnull ModifierKind... reads) {
-            return reads(List.of(reads)).scalar(Quantity.EU_MODIFIER, euModifier, null);
+            @Nonnull ModifierKind... kinds) {
+            return scalar(Quantity.EU_MODIFIER, new Formula.Custom(euModifier, Set.of(kinds)), null);
         }
 
         /** Sets {@link Quantity#RECIPE_EU_MULTIPLIER}. The EU/t stops at {@link Integer#MAX_VALUE}. */
         public Builder recipeEuMultiplier(double multiplier) {
             return scalar(
                 Quantity.RECIPE_EU_MULTIPLIER,
-                inputs -> multiplier,
+                new Formula.Constant(multiplier),
                 tt -> tt.addRecipeEuMultiplierInfo(multiplier));
         }
 
+        /** @param kinds The kinds whose values {@code euModifier} reads */
         public Builder euModifierNotLimitingParallel(@Nonnull ToDoubleFunction<ProcessingInputs> euModifier,
-            @Nonnull ModifierKind... reads) {
-            return reads(List.of(reads)).scalar(Quantity.EU_MODIFIER_NOT_LIMITING_PARALLEL, euModifier, null);
+            @Nonnull ModifierKind... kinds) {
+            return scalar(
+                Quantity.EU_MODIFIER_NOT_LIMITING_PARALLEL,
+                new Formula.Custom(euModifier, Set.of(kinds)),
+                null);
         }
 
-        private Builder scalar(Quantity quantity, ToDoubleFunction<ProcessingInputs> formula,
-            @Nullable Consumer<MultiblockTooltipBuilder> lines) {
+        private Builder scalar(Quantity quantity, Formula formula, @Nullable Consumer<MultiblockTooltipBuilder> lines) {
+            addKinds(formula.kinds());
             scalars.put(quantity, new Term(formula, lines));
             return this;
-        }
-
-        /**
-         * From {@code min} to {@code max} as {@code kind} rises from 0 to the max of {@code kind}'s range.
-         *
-         * @throws IllegalArgumentException if {@link ModifierKind#getRange} is null
-         */
-        private static ToDoubleFunction<ProcessingInputs> rising(double min, double max, ModifierKind.IntKind kind) {
-            double top = kind.requireRange()
-                .max();
-            return inputs -> min + (max - min) * inputs.value(kind) / top;
         }
 
         public Builder noOverclock() {
@@ -892,7 +1021,7 @@ public final class ProcessingSpec {
             this.heatFunction = inputs -> COIL_HEAT.applyAsInt(inputs)
                 + heatPerTier * (inputs.voltageTier() - baseVoltageTier);
             Collections.addAll(this.heatRules, rules);
-            reads(List.of(ModifierKind.COIL));
+            addKinds(List.of(ModifierKind.COIL));
             this.heatTooltip = tt -> tt.addHeatPerVoltageTierInfo(heatPerTier, baseVoltageTier);
             return this;
         }
@@ -959,11 +1088,11 @@ public final class ProcessingSpec {
         }
 
         /**
-         * Where {@code when} is true, energy limits neither parallels nor overclocks. The recipe's voltage check still
-         * reads the voltage.
+         * When {@code isUnlimited} returns true for the inputs, energy limits neither the parallels nor the overclocks.
+         * {@link #requiresRecipeWithinVoltage} still compares the recipe's EU/t with the voltage.
          */
-        public Builder unlimitedEnergy(@Nonnull Predicate<ProcessingInputs> when) {
-            this.unlimitedEnergy = when;
+        public Builder unlimitedEnergy(@Nonnull Predicate<ProcessingInputs> isUnlimited) {
+            this.unlimitedEnergy = isUnlimited;
             return this;
         }
 
@@ -1065,14 +1194,14 @@ public final class ProcessingSpec {
 
         /** Replaces the spec's terms at one value. The lines are headed by the kind's label for that value. */
         public Builder whenTier(@Nonnull ModifierKind.IntKind kind, int value, @Nonnull Consumer<Builder> terms) {
-            reads(List.of(kind));
+            addKinds(List.of(kind));
             this.variants
                 .add(new Variant(inputs -> inputs.value(kind) == value, kind.label(value), null, variantTerms(terms)));
             return this;
         }
 
         /**
-         * Returns the terms of one variant, checked. This method adds the kinds that the terms read to this builder.
+         * Returns the terms of one variant, checked. This method adds the variant's kinds to this builder.
          *
          * @throws IllegalArgumentException for a setting that must be the same in every mode and tier
          */
@@ -1085,7 +1214,7 @@ public final class ProcessingSpec {
             if (!variant.requirements.isEmpty()) {
                 throw new IllegalArgumentException("requirements apply in every mode");
             }
-            // the ranges of the kinds a variant reads are in the parent spec
+            // the kinds of a variant are ranged in the parent spec
             ProcessingSpec spec = variant.build(false);
             for (Quantity quantity : Quantity.values()) {
                 if (spec.sets(quantity) && !quantity.settableInVariant) {
@@ -1098,7 +1227,7 @@ public final class ProcessingSpec {
             if (variant.overclock instanceof OverclockRule.None) {
                 throw new IllegalArgumentException("noOverclock applies in every mode");
             }
-            variant.reads.forEach(this.reads::putIfAbsent);
+            variant.kinds.forEach(this.kinds::putIfAbsent);
             return spec;
         }
 
@@ -1110,8 +1239,8 @@ public final class ProcessingSpec {
         }
 
         /**
-         * @throws IllegalStateException if the spec reads a kind without a range, or if a number of the spec doesn't
-         *                               have a tooltip line
+         * @throws IllegalStateException if a number of the spec depends on a kind without a range, or if a number of
+         *                               the spec doesn't have a tooltip line
          */
         @Nonnull
         public ProcessingSpec build() {
@@ -1125,12 +1254,12 @@ public final class ProcessingSpec {
 
         private ProcessingSpec build(boolean needsRanges) {
             Map<ModifierKind, ModifierKind.Range> modifiers = new LinkedHashMap<>();
-            reads.forEach((kind, range) -> {
+            kinds.forEach((kind, range) -> {
                 ModifierKind.Range resolved = range != null ? range : kind.getRange();
                 if (resolved != null) modifiers.put(kind, resolved);
                 else if (needsRanges) throw new IllegalStateException(
-                    "the spec reads " + kind
-                        + " but has no range for the kind. Set a range with ModifierKind.Builder.range()"
+                    "a number of the spec depends on " + kind
+                        + " but the kind has no range. Set a range with ModifierKind.Builder.range()"
                         + " or ProcessingSpec.Builder.range()");
             });
             return new ProcessingSpec(this, Collections.unmodifiableMap(modifiers));

@@ -186,7 +186,7 @@ public class MTEEyeOfHarmony extends TTMultiblockBase implements ISurvivalConstr
         .register();
     // the machine doesn't have a ProcessingLogic. processRecipe() runs the recipe through the spec
     private static final ProcessingSpec SPEC = ProcessingSpec.builder()
-        .reads(
+        .dependsOn(
             SPACETIME_COMPRESSION_FIELD,
             TIME_DILATION_FIELD,
             STABILISATION_FIELD,

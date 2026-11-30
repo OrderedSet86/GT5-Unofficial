@@ -12,8 +12,8 @@ import gregtech.api.enums.GTValues;
 import gregtech.api.util.GTUtility;
 
 /**
- * {@code ProcessingInputs} has what a {@link ProcessingSpec} reads. The inputs are the energy hatches, the machine mode
- * and a value per {@link ModifierKind}.
+ * {@code ProcessingInputs} has the values that a {@link ProcessingSpec}'s numbers depend on. The inputs are the energy
+ * hatches, the machine mode and a value per {@link ModifierKind}.
  *
  * @param energyHatches The energy hatches of the machine. The list includes a hatch the machine can't reach ({@link
  *                      EnergyHatch#disconnected})
