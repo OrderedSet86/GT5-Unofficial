@@ -160,7 +160,7 @@ public class MTEIndustrialArcFurnace extends KubaTechGTMultiBlockBase<MTEIndustr
     private static ProcessingSpec createProcessingSpec() {
         ProcessingSpec.Builder spec = ProcessingSpec.builder()
             .modes(MODES)
-            .reads(ELECTRODE)
+            .dependsOn(ELECTRODE)
             .parallel(MTEIndustrialArcFurnace::getElectrodeParallel, ELECTRODE, INFINITY_PARALLEL)
             .speed(inputs -> {
                 ArcFurnaceElectrode electrode = getElectrode(inputs);
