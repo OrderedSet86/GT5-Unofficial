@@ -92,8 +92,8 @@ public class MTEIntegratedOreFactory extends MTEExtendedPowerMultiBlockBase<MTEI
     private static final int OFFSET_Z = 1;
 
     /**
-     * The modes follow the order of the {@link ProcessingMode} constants. The factory chains the recipe maps of several
-     * machines in each mode, so the recipe map of each mode is null.
+     * Mode N is {@link ProcessingMode} constant N. In each mode, the factory runs the recipes of several machines in a
+     * chain, so each mode's recipe map is null.
      */
     public static final List<MachineMode> MODES = List.of(
         createOreFactoryMode(0, GTGuiTextures.OVERLAY_BUTTON_MACHINEMODE_IOF_MACERATOR),
@@ -775,10 +775,16 @@ public class MTEIntegratedOreFactory extends MTEExtendedPowerMultiBlockBase<MTEI
 
     @Override
     public void loadNBTData(NBTTagCompound aNBT) {
-        // older saves have the mode index in "mode"
-        if (aNBT.hasKey("mode")) machineMode = aNBT.getInteger("mode");
         doesVoidStone = aNBT.getBoolean("doesVoidStone");
         super.loadNBTData(aNBT);
+    }
+
+    // TODO remove after 2.10
+    @Override
+    protected void migrateMachineModeNBT(NBTTagCompound aNBT) {
+        if (!aNBT.hasKey("mode")) return;
+        aNBT.setInteger("machineMode", aNBT.getInteger("mode"));
+        aNBT.removeTag("mode");
     }
 
     @Override

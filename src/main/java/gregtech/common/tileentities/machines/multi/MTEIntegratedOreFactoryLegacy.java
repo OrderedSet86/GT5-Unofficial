@@ -471,11 +471,17 @@ public class MTEIntegratedOreFactoryLegacy extends MTEExtendedPowerMultiBlockBas
 
     @Override
     public void loadNBTData(NBTTagCompound aNBT) {
-        // older saves have the mode index in "ssMode"
-        if (aNBT.hasKey("ssMode")) machineMode = aNBT.getInteger("ssMode");
         sVoidStone = aNBT.getBoolean("ssStone");
         currentParallelism = aNBT.getInteger("currentParallelism");
         super.loadNBTData(aNBT);
+    }
+
+    // TODO remove after 2.10
+    @Override
+    protected void migrateMachineModeNBT(NBTTagCompound aNBT) {
+        if (!aNBT.hasKey("ssMode")) return;
+        aNBT.setInteger("machineMode", aNBT.getInteger("ssMode"));
+        aNBT.removeTag("ssMode");
     }
 
     @Override

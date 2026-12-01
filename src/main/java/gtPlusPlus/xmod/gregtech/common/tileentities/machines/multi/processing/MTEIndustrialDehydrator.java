@@ -256,13 +256,12 @@ public class MTEIndustrialDehydrator extends GTPPMultiBlockBase<MTEIndustrialDeh
             .sendChatTrans(aPlayer, "GT5U.MULTI_MACHINE_CHANGE", new ChatComponentTranslation(getMachineModeKey()));
     }
 
+    // TODO remove after 2.10
     @Override
-    public void loadNBTData(NBTTagCompound aNBT) {
-        // Migrates old NBT tag to the new one
-        if (aNBT.hasKey("mDehydratorMode")) {
-            machineMode = MODES.indexOf(aNBT.getBoolean("mDehydratorMode") ? DEHYDRATOR : VACUUM_FURNACE);
-        }
-        super.loadNBTData(aNBT);
+    protected void migrateMachineModeNBT(NBTTagCompound aNBT) {
+        if (!aNBT.hasKey("mDehydratorMode")) return;
+        aNBT.setInteger("machineMode", MODES.indexOf(aNBT.getBoolean("mDehydratorMode") ? DEHYDRATOR : VACUUM_FURNACE));
+        aNBT.removeTag("mDehydratorMode");
     }
 
     public HeatingCoilLevel getCoilLevel() {
