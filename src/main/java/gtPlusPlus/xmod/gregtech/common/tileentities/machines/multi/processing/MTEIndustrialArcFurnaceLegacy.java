@@ -317,11 +317,15 @@ public class MTEIndustrialArcFurnaceLegacy extends GTPPMultiBlockBase<MTEIndustr
     @Override
     public void loadNBTData(NBTTagCompound aNBT) {
         super.loadNBTData(aNBT);
-        if (aNBT.hasKey("mPlasmaMode")) {
-            machineMode = MODES.indexOf(aNBT.getBoolean("mPlasmaMode") ? PLASMA : ARC);
-            aNBT.removeTag("mPlasmaMode");
-        }
         mSize = aNBT.getInteger("mSize");
+    }
+
+    // TODO remove after 2.10
+    @Override
+    protected void migrateMachineModeNBT(NBTTagCompound aNBT) {
+        if (!aNBT.hasKey("mPlasmaMode")) return;
+        aNBT.setInteger("machineMode", MODES.indexOf(aNBT.getBoolean("mPlasmaMode") ? PLASMA : ARC));
+        aNBT.removeTag("mPlasmaMode");
     }
 
     @Override
